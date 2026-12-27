@@ -28,6 +28,15 @@ flock -n 9 || { echo "another run is in progress, exiting"; exit 0; }
 
 log() { echo "$(date '+%F %T') $*"; }
 cdb() { "$CALIBRE_PATH"/calibredb --with-library="$LIBRARY" "$@"; }
+polish() {  # $1 in, $2 out, rest: extra opts; output goes to $work/polish.log
+  # shellcheck disable=SC2086
+  "$CALIBRE_PATH"/ebook-polish $POLISH_OPTS "${@:3}" "$1" "$2" >"$work/polish.log" 2>&1 && return
+  # calibre's CSS cleanup crashes on some books (KeyError on a page name); the other steps still work
+  [[ $POLISH_OPTS == *--remove-unused-css* ]] || return 1
+  log "  polish failed, retrying without --remove-unused-css"
+  # shellcheck disable=SC2086
+  "$CALIBRE_PATH"/ebook-polish ${POLISH_OPTS//--remove-unused-css/} "${@:3}" "$1" "$2" >"$work/polish.log" 2>&1
+}
 
 # --- import: one calibre book per new source directory ---
 name_filter=()
@@ -96,18 +105,15 @@ process_book() (
   fi
   if [[ -f $epub ]]; then
     log "  polishing epub"
-    # shellcheck disable=SC2086
-    "$CALIBRE_PATH"/ebook-polish $POLISH_OPTS --upgrade-book "${cover[@]}" --opf="$out/book.opf" "$epub" "$work/polished.epub" \
-      >"$work/polish.log" 2>&1 || { log "  epub polish failed"; return 1; }
+    polish "$epub" "$work/polished.epub" --upgrade-book "${cover[@]}" --opf="$out/book.opf" || { log "  epub polish failed"; return 1; }
     cdb add_format "$id" "$work/polished.epub" || return 1
   fi
 
   # Kindle format: polish an existing one, otherwise build it from the polished EPUB
   if [[ -f $out/book.$OUTPUT_FORMAT ]]; then
     log "  polishing $OUTPUT_FORMAT"
-    # shellcheck disable=SC2086
-    "$CALIBRE_PATH"/ebook-polish $POLISH_OPTS "${cover[@]}" --opf="$out/book.opf" "$out/book.$OUTPUT_FORMAT" "$work/polished.$OUTPUT_FORMAT" \
-      >"$work/polish.log" 2>&1 || { log "  $OUTPUT_FORMAT polish failed"; return 1; }
+    polish "$out/book.$OUTPUT_FORMAT" "$work/polished.$OUTPUT_FORMAT" "${cover[@]}" --opf="$out/book.opf" \
+      || { log "  $OUTPUT_FORMAT polish failed"; return 1; }
   elif [[ -f $work/polished.epub ]]; then
     log "  converting epub to $OUTPUT_FORMAT ($PROFILE)"
     "$CALIBRE_PATH"/ebook-convert "$work/polished.epub" "$work/polished.$OUTPUT_FORMAT" --output-profile="$PROFILE" \
